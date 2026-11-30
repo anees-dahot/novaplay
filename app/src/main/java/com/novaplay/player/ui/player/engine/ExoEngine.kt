@@ -30,6 +30,9 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
@@ -91,7 +94,14 @@ class ExoEngine(
         }.setEnableDecoderFallback(true)
             // FFmpeg audio (AC3, E-AC3, DTS, TrueHD…) when the phone has no decoder for it.
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        // Files without a seek index (VBR MP3, ADTS, some AVI/TS) are unseekable by default: estimate
+        // positions from the bitrate instead so the progress bar works.
+        val extractors = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+            .setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
         exo = ExoPlayer.Builder(context, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context, extractors))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
@@ -109,6 +119,11 @@ class ExoEngine(
                     Player.STATE_READY -> {
                         reportLength()
                         if (!startedOnce) {
+                            // Still no seek index (e.g. MKV without cues): libVLC can seek these.
+                            if (!exo.isCurrentMediaItemSeekable) {
+                                main.post { if (!released) listener.onError(true, "not seekable") }
+                                return
+                            }
                             startedOnce = true
                             if (exo.playWhenReady) listener.onPlaying() else listener.onPaused()
                         }
