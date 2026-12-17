@@ -144,10 +144,22 @@ fun LibraryScreen(onOpen: (videos: List<Video>, index: Int) -> Unit, onOpenUrl: 
     val storeVersion = LibraryStore.version // recompose on any library change
 
     val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
+    // Android 8-9 need write access to delete/rename/move; it includes read.
+    else if (Build.VERSION.SDK_INT <= 28) Manifest.permission.WRITE_EXTERNAL_STORAGE
     else Manifest.permission.READ_EXTERNAL_STORAGE
     fun hasPermission() = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     var granted by remember { mutableStateOf(hasPermission()) }
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    var denials by remember { mutableIntStateOf(0) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it; if (!it) denials++ }
+    // After "Don't ask again" Android shows no prompt: send the user to the app's settings instead.
+    fun askPermission() {
+        val act = context as? Activity
+        if (denials > 0 && act != null && !act.shouldShowRequestPermissionRationale(permission)) {
+            context.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+            )
+        } else permLauncher.launch(permission)
+    }
 
     var all by remember { mutableStateOf<List<Video>?>(null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -251,7 +263,7 @@ fun LibraryScreen(onOpen: (videos: List<Video>, index: Int) -> Unit, onOpenUrl: 
                     if (r !is ActionResult.Done) failed = r
                 }
                 opProgress = null
-                if (old in LibraryStore.hiddenFolders) { LibraryStore.setFolderHidden(old, false); LibraryStore.setFolderHidden(newName, true) }
+                if (failed == null && old in LibraryStore.hiddenFolders) { LibraryStore.setFolderHidden(old, false); LibraryStore.setFolderHidden(newName, true) }
                 refreshTick++
                 when (val f = failed) {
                     null -> Toast.makeText(context, "Renamed to $newName", Toast.LENGTH_SHORT).show()
@@ -401,7 +413,7 @@ fun LibraryScreen(onOpen: (videos: List<Video>, index: Int) -> Unit, onOpenUrl: 
                     "See your videos",
                     "NovaPlay needs access to your videos to show them here. Nothing leaves your phone.",
                     "Allow Access",
-                ) { permLauncher.launch(permission) }
+                ) { askPermission() }
                 all == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Accent)
                 else -> PullToRefreshBox(
                     isRefreshing = refreshing,

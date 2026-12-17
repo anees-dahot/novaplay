@@ -186,7 +186,7 @@ class ResumeStore(context: Context) {
 
     fun get(key: String): Long = prefs.getLong(key, 0L)
     // Continue watching filters on resume points, so let the library recompose when they change.
-    fun put(key: String, ms: Long) { prefs.edit().putLong(key, ms).commit(); LibraryStore.touch() }
+    fun put(key: String, ms: Long) { prefs.edit().putLong(key, ms).apply(); LibraryStore.touch() }
     fun clear(key: String) { prefs.edit().remove(key).apply(); LibraryStore.touch() }
 }
 

@@ -661,7 +661,7 @@ private fun Controls(s: PlayerState, c: PlayerController, onSheet: (Sheet) -> Un
                     Text(formatTime(s.time), color = Color.White, style = Tabular, modifier = Modifier.width(TimeW))
                     Scrubber(s, c, Modifier.weight(1f).padding(horizontal = 10.dp))
                     Text(
-                        "−" + formatTime((s.length - s.time).coerceAtLeast(0)),
+                        if (s.length > 0) "−" + formatTime((s.length - s.time).coerceAtLeast(0)) else "",
                         color = Dim, style = Tabular, textAlign = TextAlign.End, modifier = Modifier.width(TimeW),
                     )
                 }
@@ -725,7 +725,7 @@ private fun Scrubber(s: PlayerState, c: PlayerController, modifier: Modifier = M
     val thickness by animateDpAsState(if (s.seeking) 6.dp else 3.dp, Motion.snappy(), label = "track")
     val thumb by animateDpAsState(if (s.seeking) 18.dp else 12.dp, Motion.snappy(), label = "thumb")
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(s.seeking, s.time / 2000) {
+    LaunchedEffect(s.seeking, s.time / 500) {
         if (!s.seeking) { preview = null; return@LaunchedEffect }
         delay(60)
         preview = c.previewFrame(s.time)?.asImageBitmap()

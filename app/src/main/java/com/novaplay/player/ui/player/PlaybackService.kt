@@ -99,7 +99,19 @@ class PlaybackService : Service() {
     }
 
     private fun refresh() {
-        val p = player ?: run { stopSelf(); return }
+        val p = player ?: run {
+            // Started as a foreground service: must post a notification before stopping, or Android crashes the app.
+            runCatching {
+                ServiceCompat.startForeground(
+                    this, NOTIF_ID,
+                    NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_notification)
+                        .setContentTitle("NovaPlay").build(),
+                    if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0,
+                )
+            }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(); return
+        }
         session.setMetadata(
             MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, p.videoTitle)

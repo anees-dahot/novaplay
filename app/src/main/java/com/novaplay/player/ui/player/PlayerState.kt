@@ -168,6 +168,7 @@ class PlayerState {
         zoom = 1f; panX = 0f; panY = 0f
         castingTo = null
         onlineSubs = emptyList(); onlineError = null; onlineSearched = false
+        onlineBusy = false; onlineStatus = null
     }
 }
 

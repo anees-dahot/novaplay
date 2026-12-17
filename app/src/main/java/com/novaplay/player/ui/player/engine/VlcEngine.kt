@@ -119,8 +119,10 @@ class VlcEngine(
             })
         }
         if (!player.vlcVout.areViewsAttached()) player.attachViews(l, null, true, false)
-        if (!player.isPlaying) player.play()
+        // Start on the first attach only: later attaches (back from Home) must keep a user pause.
+        if (!startedOnce) { startedOnce = true; if (!player.isPlaying) player.play() }
     }
+    private var startedOnce = false
 
     override fun play() { if (!released) player.play() }
     override fun pause() { if (!released) player.pause() }

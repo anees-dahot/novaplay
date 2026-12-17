@@ -96,6 +96,11 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
     private val main = Handler(Looper.getMainLooper())
     private var wasPlaying = true
     private var released = true
+    /** Where the current player was asked to start, and whether it has played since: a player that
+     *  fails before playing (ExoPlayer can't seek → libVLC) must reopen there, not at 0. */
+    private var openStart = 0L
+    private var hasPlayed = false
+    private var lastSavedAt = 0L
 
     // Playlist (videos of the folder the user opened this from).
     private var uris: List<Uri> = emptyList()
@@ -251,6 +256,8 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         state.playlistSize = uris.size
 
         val start = if (startMs > RESUME_MIN_MS) startMs else 0L
+        openStart = startMs.coerceAtLeast(0)
+        hasPlayed = false
         player = try {
             // ExoPlayer seeks and changes speed without stalling the sound; libVLC plays the files it
             // can't, and is the only one that can cast.
@@ -290,6 +297,7 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         override fun onPlaying() {
             if (released) return
             state.playing = true
+            hasPlayed = true
             requestAudioFocus()
             if (player.rate != state.rate && !state.holdingFast) player.rate = state.rate
             onFirstPlaying?.let { onFirstPlaying = null; it() }
@@ -327,8 +335,11 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
             val settled = SystemClock.uptimeMillis() > seekGuardUntil || abs(ms - seekTarget) < 1_500
             if (!state.seeking && settled) state.time = ms
             if (ms > 0) state.started = true
+            // Save now and then too: a crash, or the system killing background play, skips onStop.
+            if (abs(ms - lastSavedAt) > 15_000) { lastSavedAt = ms; saveResume() }
             // A-B repeat: jump back to A once we pass B.
-            if (state.abStart >= 0 && state.abEnd > state.abStart && ms >= state.abEnd) seekTo(state.abStart)
+            if (state.abStart >= 0 && state.abEnd > state.abStart && ms >= state.abEnd &&
+                SystemClock.uptimeMillis() > seekGuardUntil) seekTo(state.abStart)
         }
 
         override fun onLength(ms: Long) {
@@ -447,7 +458,9 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         if (saveOld) saveResume()
         releasePlayer()
         index = newIndex
+        val casting = state.castingTo
         state.resetForNewVideo()
+        state.castingTo = casting // createPlayer keeps casting (castItem): keep the UI in step
         closeRetriever()
         createPlayer(if (fromStart) 0 else resume.get(videoUri.toString()))
         PlaybackService.update(this)
@@ -460,20 +473,26 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
     private fun restartSameVideo(afterError: Boolean = false) {
         if (released) return
         // After a playback error libVLC reports no time and "not playing": use what the UI last showed and keep playing.
-        val pos = player.time.takeIf { it > 0 } ?: state.time
+        val pos = currentPos()
         val spu = state.spuTrack
         val audioId = state.audioTrack
         val wasPaused = !afterError && !player.isPlaying
+        val wasResume = !hasPlayed && state.resumedFrom > 0
+        val wasVlc = player.isVlc
         releasePlayer()
         createPlayer(startMs = pos)
         if (released) return
-        state.resumedFrom = -1L // not a resume: no "Start over" pill
+        // Not a resume (no "Start over" pill), unless the first engine failed before playing the resume.
+        if (!wasResume) state.resumedFrom = -1L
         // Short positions skip the start-time option (resume threshold), so seek once playing.
         if (pos in 1..RESUME_MIN_MS) player.seek(pos, false)
         onFirstPlaying = {
             if (wasPaused) player.pause()
-            if (audioId >= 0) player.audioTrack = audioId
-            player.spuTrack = spu
+            // Track ids differ between ExoPlayer and libVLC: only carry them over within the same engine.
+            if (player.isVlc == wasVlc) {
+                if (audioId >= 0) player.audioTrack = audioId
+                player.spuTrack = spu
+            }
             player.spuDelayMs = state.spuDelayMs
         }
     }
@@ -483,6 +502,7 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
     override fun togglePlay() {
         if (released) return
         lastStepTarget = -1
+        pausedByFocus = false
         if (player.isPlaying) player.pause() else player.play()
         state.bump()
     }
@@ -614,8 +634,9 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         state.subPos = fraction.coerceIn(0f, 0.85f)
         settings.subPos = (state.subPos * 1000).roundToInt()
         if (released || player.setSubStyle(subStyle())) return
+        // Slider drags send many steps: reload libVLC once they stop.
         main.removeCallbacks(subRestart)
-        restartSameVideo()
+        main.postDelayed(subRestart, 450)
     }
 
     override fun playPrev() {
@@ -658,7 +679,7 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         state.hwDecoder = enabled
         settings.hwDecoder = enabled
         state.flash(if (enabled) "Hardware decoder" else "Software decoder")
-        restartSameVideo()
+        if (!released && player.isVlc) restartSameVideo() // ExoPlayer picks decoders itself
     }
 
     override fun setBackgroundPlay(enabled: Boolean) {
@@ -950,6 +971,9 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
                 (official?.getOrNull().orEmpty() + free.getOrNull().orEmpty())
                     .distinctBy { it.name.lowercase() + it.language }
                     .sortedWith(compareByDescending<OnlineSub> { it.exact }.thenByDescending { it.downloads })
+            }.also {
+                // Moved to another video meanwhile: these results aren't for it (its state was reset).
+                if (videoUri != uri) return@launch
             }.onSuccess {
                 state.onlineSubs = it
             }.onFailure {
@@ -1080,7 +1104,7 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         if (released) return
         val item = name?.let { rendererItems[it] }
         if (name != null && item == null) return
-        val pos = player.time.takeIf { it > 0 } ?: state.time
+        val pos = currentPos()
         val wasPaused = !player.isPlaying
         // Casting runs on libVLC (with the same instance that found the device); a renderer only takes
         // effect when the media starts, so reopen it at the same spot.
@@ -1186,8 +1210,12 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         saveResume()
         if (state.backgroundPlay && player.isPlaying && !isFinishing) {
             player.setVideoEnabled(false) // audio only while hidden
+            // Still playing, so onStart needn't start it; if paused from the notification, it stays paused.
+            wasPlaying = false
             return
         }
+        // Don't let a call ending restart playback while we're hidden.
+        pausedByFocus = false
         wasPlaying = player.isPlaying && !state.inPip
         player.pause()
         PlaybackService.stop(this)
@@ -1223,13 +1251,24 @@ class PlayerActivity : ComponentActivity(), PlayerController, BackgroundPlayer {
         super.onDestroy()
     }
 
+    /** Spot to reopen at: before the player has played, the spot it was opened at. */
+    private fun currentPos(): Long =
+        if (!hasPlayed) openStart else player.time.takeIf { it > 0 } ?: state.time
+
     private fun saveResume() {
         if (released || !::player.isInitialized) return
         val key = videoUri.toString()
         val t = player.time
         val len = player.length
-        if (len > 0 && t > RESUME_MIN_MS && t < len - RESUME_MIN_MS) resume.put(key, t)
-        else if (len > 0 && t >= len - RESUME_MIN_MS) { resume.clear(key); LibraryStore.markWatched(key) }
+        // Not played yet (still opening, or failed): time is 0 or the start spot, keep the saved point.
+        if (!hasPlayed) return
+        when {
+            len > 0 && t >= len - RESUME_MIN_MS -> { resume.clear(key); LibraryStore.markWatched(key) }
+            // Unknown length (some TS/AVI streams): still remember the spot.
+            t > RESUME_MIN_MS -> resume.put(key, t)
+            // Started over and left early: drop the old point so it doesn't come back.
+            t > 0 -> resume.clear(key)
+        }
     }
 
     private fun releasePlayer() {

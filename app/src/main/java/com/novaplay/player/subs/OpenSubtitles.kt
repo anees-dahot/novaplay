@@ -91,6 +91,7 @@ object OpenSubtitles {
         val out = File(dir, "os_${sub.fileId}_$name")
         (URL(link).openConnection() as HttpURLConnection).run {
             connectTimeout = 10_000; readTimeout = 20_000
+            if (responseCode !in 200..299) error("Subtitle download failed ($responseCode)")
             inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
         }
         out
@@ -153,6 +154,7 @@ object FreeSubtitles {
             setRequestProperty("User-Agent", UA)
             setRequestProperty("X-User-Agent", UA)
         }
+        if (c.responseCode !in 200..299) error("Subtitle server error (${c.responseCode})")
         val text = c.inputStream.bufferedReader().use { it.readText() }
         return runCatching { org.json.JSONArray(text) }.getOrDefault(org.json.JSONArray())
     }
@@ -161,14 +163,15 @@ object FreeSubtitles {
         val lang = "sublanguageid-" + languages()
         val results = mutableListOf<OnlineSub>()
         var lastError: Throwable? = null
+        var anyOk = false
         if (hash != null && size != null && size > 0) {
-            runCatching { results += parse(get("/moviebytesize-$size/moviehash-$hash/$lang")) }.onFailure { lastError = it }
+            runCatching { results += parse(get("/moviebytesize-$size/moviehash-$hash/$lang")); anyOk = true }.onFailure { lastError = it }
         }
         if (query.isNotBlank()) {
             val q = URLEncoder.encode(query.lowercase(), "UTF-8").replace("+", "%20")
-            runCatching { results += parse(get("/query-$q/$lang")) }.onFailure { lastError = it }
+            runCatching { results += parse(get("/query-$q/$lang")); anyOk = true }.onFailure { lastError = it }
         }
-        if (results.isEmpty() && lastError != null) throw IllegalStateException("Subtitle search failed — check your connection")
+        if (!anyOk && lastError != null) throw IllegalStateException("Subtitle search failed — check your connection")
         results.distinctBy { it.fileId }
             .sortedWith(compareByDescending<OnlineSub> { it.exact }.thenByDescending { it.downloads })
     }
@@ -196,6 +199,7 @@ object FreeSubtitles {
             connectTimeout = 10_000; readTimeout = 20_000
             setRequestProperty("User-Agent", UA)
         }
+        if (c.responseCode !in 200..299) error("Subtitle download failed (${c.responseCode})")
         c.inputStream.use { raw ->
             java.io.BufferedInputStream(raw).use { input ->
                 input.mark(2)

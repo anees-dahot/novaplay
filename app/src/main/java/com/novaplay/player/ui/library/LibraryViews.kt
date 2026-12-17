@@ -199,7 +199,7 @@ fun HomeContent(
                         SearchFilter.SHORT -> it.durationMs in 1 until 5 * 60_000
                     }
                 }
-                .sortedBy { it.name.lowercase() }
+                .sortedWith(compareBy(NaturalOrder) { it.name })
         }
     }
 
@@ -719,6 +719,7 @@ fun VideoMenu(
     onRemoveRecent: (() -> Unit)? = null,
 ) {
     val key = video.uri.toString()
+    val context = LocalContext.current
     val v = LibraryStore.version
     val fav = remember(v) { key in LibraryStore.favourites }
     val watched = remember(v) { key in LibraryStore.watched }
@@ -756,7 +757,9 @@ fun VideoMenu(
             }
             CardDivider()
             SheetAction(if (watched) "Mark as Unwatched" else "Mark as Watched", Icons.Default.TaskAlt) {
-                LibraryStore.setWatched(listOf(key), !watched); onDismiss()
+                LibraryStore.setWatched(listOf(key), !watched)
+                if (!watched) ResumeStore(context).clear(key) // watched: off Continue watching, no progress bar
+                onDismiss()
             }
             CardDivider()
             SheetAction(if (isPrivate) "Remove from Private" else "Move to Private", if (isPrivate) Icons.Default.LockOpen else Icons.Default.Lock) {
